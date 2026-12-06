@@ -2,7 +2,8 @@ import WebKit
 
 enum PageScript {
     /// Injected into the preview: highlights blocks for a line range, selects text on request,
-    /// and reports clicks/selections back to the editor via the `select` message handler.
+    /// reports clicks/selections back to the editor via the `select` message handler,
+    /// and finds text in the page (`mcFind`, `mcFindStep`, `mcFindClear`).
     static let source = #"""
     (() => {
       const lines = el => [+el.dataset.line, +el.dataset.end];
@@ -86,6 +87,118 @@ enum PageScript {
         if (text) mdHighlight(-1, -1, false); else mdHighlight(s1, e1, false);
         webkit.messageHandlers.select.postMessage({ start: Math.min(s1, s2), end: Math.max(e1, e2), text, before });
       });
+
+      // Find in page: every match is wrapped in a <mark>; the current one also gets .mc-find-current.
+      // Case-insensitive, and any run of whitespace in the query matches any run in the page.
+      const findStyle = document.createElement('style');
+      findStyle.textContent = `
+        article mark.mc-find{background:#fff8c5;color:inherit;border-radius:2px;box-shadow:0 0 0 1px #d4a72c66}
+        article mark.mc-find.mc-find-current{background:#ffd33d;box-shadow:0 0 0 2px #bf8700}
+        @media (prefers-color-scheme:dark){
+          article mark.mc-find{background:#bb800933;box-shadow:0 0 0 1px #bb800966}
+          article mark.mc-find.mc-find-current{background:#bb80098c;box-shadow:0 0 0 2px #d29922}
+        }
+        @media print{article mark.mc-find,article mark.mc-find.mc-find-current{background:none;box-shadow:none}}`;
+      (document.head || document.documentElement).appendChild(findStyle);
+
+      const MAX_FINDS = 10000;
+      let finds = [], current = -1, capped = false;
+      const findResult = () => ({ count: finds.length, index: Math.max(current, 0), capped });
+      // Text that isn't searched: TeX/MathML, scripts, inline SVG and the code view's header.
+      const unsearchable = el => el.closest('math, svg, script, style, .code-header');
+
+      window.mcFindClear = () => {
+        const parents = new Set();
+        for (const m of document.querySelectorAll('mark.mc-find')) {
+          const p = m.parentNode;
+          if (!p) continue;
+          while (m.firstChild) p.insertBefore(m.firstChild, m);
+          p.removeChild(m);
+          parents.add(p);
+        }
+        parents.forEach(p => p.normalize());
+        finds = []; current = -1; capped = false;
+      };
+
+      // Wraps characters [a, b) of a text node in a <mark>. Callers go backwards through the
+      // document, so splitting a node never moves text that is still to be wrapped.
+      const wrapText = (node, a, b) => {
+        if (b < node.nodeValue.length) node.splitText(b);
+        const target = a > 0 ? node.splitText(a) : node;
+        const mark = document.createElement('mark');
+        mark.className = 'mc-find';
+        target.parentNode.insertBefore(mark, target);
+        mark.appendChild(target);
+        return mark;
+      };
+
+      const focusFind = scroll => {
+        document.querySelectorAll('mark.mc-find-current').forEach(m => m.classList.remove('mc-find-current'));
+        const marks = finds[current];
+        if (!marks) return;
+        marks.forEach(m => m.classList.add('mc-find-current'));
+        if (!scroll) return;
+        for (let d = marks[0].closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
+        const r = marks[0].getBoundingClientRect();
+        const offscreen = r.top < 0 || r.bottom > innerHeight;
+        marks[0].scrollIntoView({ block: offscreen ? 'center' : 'nearest', inline: 'nearest' });
+      };
+
+      // Highlights every match of `query` and makes the first one at or below the top of the window current.
+      window.mcFind = (query, scroll) => {
+        mcFindClear();
+        const q = query.replace(/\s+/g, ' ').trim();
+        if (!q) return findResult();
+        const pattern = q.split(' ').map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+        const re = new RegExp(pattern, 'gi');
+
+        // All searchable text, with where each text node starts in it.
+        const nodes = [], starts = [], lens = [];
+        let str = '';
+        const root = document.querySelector('article') || document.body;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n; (n = walker.nextNode());) {
+          if (unsearchable(n.parentElement)) { if (!str.endsWith('\u0000')) str += '\u0000'; continue; }
+          nodes.push(n); starts.push(str.length); lens.push(n.nodeValue.length);
+          str += n.nodeValue;
+        }
+
+        const hits = [];
+        for (let m; (m = re.exec(str));) {
+          if (hits.length === MAX_FINDS) { capped = true; break; }
+          hits.push([m.index, m.index + m[0].length]);
+        }
+        // The text node containing position `pos`.
+        const nodeAt = pos => {
+          let lo = 0, hi = starts.length - 1;
+          while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= pos) lo = mid; else hi = mid - 1; }
+          return lo;
+        };
+        finds = new Array(hits.length);
+        for (let k = hits.length - 1; k >= 0; k--) {
+          const [s, e] = hits[k], marks = [];
+          for (let i = nodeAt(e - 1); i >= 0 && starts[i] + lens[i] > s; i--) {
+            const a = Math.max(s - starts[i], 0), b = Math.min(e - starts[i], lens[i]);
+            if (a < b) marks.push(wrapText(nodes[i], a, b));
+          }
+          finds[k] = marks.reverse();
+        }
+        finds = finds.filter(marks => marks.length);
+        if (finds.length) {
+          current = finds.findIndex(marks => marks[0].getBoundingClientRect().bottom >= 0);
+          if (current < 0) current = 0;
+          focusFind(scroll);
+        }
+        return findResult();
+      };
+
+      window.mcFindStep = delta => {
+        if (finds.length) {
+          current = (current + delta + finds.length) % finds.length;
+          focusFind(true);
+        }
+        return findResult();
+      };
     })();
     """#
 }

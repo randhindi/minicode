@@ -12,6 +12,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var colorizer: SyntaxColorizer!
     private let editorScroll: NSScrollView
     private let webView: WKWebView
+    private let previewContainer = NSView()
+    private let findBar = PageFindBar(frame: .zero)
+    private var findQuery = ""
+    private var findPending = 0 // > 0 while a typed search waits to run; bumped on each keystroke
+    private var webTopToContainer: NSLayoutConstraint!
+    private var webTopToFindBar: NSLayoutConstraint!
     private var highlighted: (start: Int, end: Int)?
     private var suppressScrollSync = false
     private var applyingFromPage = false
@@ -46,6 +52,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         super.init(window: window)
 
         configureEditor()
+        configurePreview()
         webView.navigationDelegate = self
         config.userContentController.add(WeakScriptHandler(self), name: "select")
         // Let the window background show until the page paints (no white flash in dark mode).
@@ -53,7 +60,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         webView.setValue(false, forKey: "drawsBackground")
 
         let editorVC = NSViewController(); editorVC.view = editorScroll
-        let previewVC = NSViewController(); previewVC.view = webView
+        let previewVC = NSViewController(); previewVC.view = previewContainer
         editorItem = NSSplitViewItem(viewController: editorVC)
         editorItem.canCollapse = true
         editorItem.minimumThickness = 240
@@ -114,6 +121,29 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         if case .code(let language) = kind { textView.wrapsLines = language == nil } else { textView.wrapsLines = true }
         editorScroll.rulersVisible = !kind.isMarkdown
         (editorScroll.verticalRulerView as? LineNumberRuler)?.refresh()
+    }
+
+    /// The page, with the find bar above it when it's open.
+    private func configurePreview() {
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        findBar.translatesAutoresizingMaskIntoConstraints = false
+        findBar.isHidden = true
+        previewContainer.addSubview(webView)
+        previewContainer.addSubview(findBar)
+        webTopToContainer = webView.topAnchor.constraint(equalTo: previewContainer.topAnchor)
+        webTopToFindBar = webView.topAnchor.constraint(equalTo: findBar.bottomAnchor)
+        NSLayoutConstraint.activate([
+            findBar.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
+            findBar.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
+            findBar.topAnchor.constraint(equalTo: previewContainer.safeAreaLayoutGuide.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
+            webTopToContainer,
+        ])
+        findBar.onChange = { [weak self] query in self?.findInPage(query) }
+        findBar.onStep = { [weak self] delta in self?.stepFind(delta) }
+        findBar.onClose = { [weak self] in self?.closeFindBar() }
     }
 
     deinit { webView.configuration.userContentController.removeScriptMessageHandler(forName: "select") }
@@ -314,12 +344,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         webView.evaluateJavaScript("document.querySelector('article').innerHTML = \(Self.jsString(body))")
         if let h = highlighted { highlight(h.start, h.end, scroll: false) } // re-render dropped the highlight
+        if !findBar.isHidden { runFind(scroll: false) } // ...and the find matches
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let latest = pendingBody
         pageLoaded = true
         updateSelectionSync()
+        if !findBar.isHidden { runFind(scroll: false) }
         pendingBody = nil
         if let latest { show(body: latest, layout: pageLayout) } // catch up on edits made while the page loaded
     }
@@ -402,6 +434,93 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         frameBeforeEditing = nil
         expandedFrame = nil
         window.makeFirstResponder(webView)
+    }
+
+    // MARK: - Find
+
+    /// The Find menu items. They search the editor when it has focus (or is all that's showing),
+    /// and the rendered page otherwise. The tag is an `NSFindPanelAction`.
+    @objc func findInDocument(_ sender: Any?) {
+        let tag = (sender as? NSMenuItem)?.tag ?? Int(NSFindPanelAction.showFindPanel.rawValue)
+        if findTargetsEditor { return textView.performFindPanelAction(sender) }
+        switch NSFindPanelAction(rawValue: UInt(max(tag, 0))) {
+        case .showFindPanel?:
+            showFindBar()
+        case .next?, .previous?:
+            if findBar.isHidden { showFindBar() } else { stepFind(tag == Int(NSFindPanelAction.next.rawValue) ? 1 : -1) }
+        case .setFindString?:
+            useSelectionForFind()
+        default:
+            break
+        }
+    }
+
+    private var findTargetsEditor: Bool {
+        if previewItem.isCollapsed { return true }
+        if editorItem.isCollapsed { return false }
+        // The editor's own find bar lives inside its scroll view, so this covers typing in it too.
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: editorScroll)
+    }
+
+    private func showFindBar() {
+        if findBar.isHidden {
+            findBar.isHidden = false
+            webTopToContainer.isActive = false
+            webTopToFindBar.isActive = true
+            runFind(scroll: true) // reopening: show the last search's matches again
+        }
+        window?.makeFirstResponder(findBar.field)
+    }
+
+    private func closeFindBar() {
+        findBar.isHidden = true
+        webTopToFindBar.isActive = false
+        webTopToContainer.isActive = true
+        webView.evaluateJavaScript("window.mcFindClear && mcFindClear()")
+        window?.makeFirstResponder(webView)
+    }
+
+    /// Typing: search once the keys pause briefly, so big files stay responsive.
+    private func findInPage(_ query: String) {
+        guard query != findQuery else { return }
+        findQuery = query
+        findPending += 1
+        let pending = findPending
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            if let self, self.findPending == pending { self.runFind(scroll: true) }
+        }
+    }
+
+    private func runFind(scroll: Bool) {
+        findPending = 0
+        guard pageLoaded else { return } // didFinish runs it once the page is there
+        webView.evaluateJavaScript("window.mcFind ? mcFind(\(Self.jsString(findQuery)), \(scroll)) : null") { [weak self] result, _ in
+            self?.showFindResult(result)
+        }
+    }
+
+    private func stepFind(_ delta: Int) {
+        if findPending > 0 { return runFind(scroll: true) } // Return right after typing: go to the first match
+        webView.evaluateJavaScript("window.mcFindStep ? mcFindStep(\(delta)) : null") { [weak self] result, _ in
+            self?.showFindResult(result)
+        }
+    }
+
+    private func showFindResult(_ result: Any?) {
+        let info = result as? [String: Any]
+        findBar.showResult(count: info?["count"] as? Int ?? 0, index: info?["index"] as? Int ?? 0,
+                           capped: info?["capped"] as? Bool ?? false)
+    }
+
+    /// Searches for the text selected in the page.
+    private func useSelectionForFind() {
+        webView.evaluateJavaScript("getSelection().toString()") { [weak self] result, _ in
+            guard let self, let text = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+            self.findBar.field.stringValue = text
+            self.findQuery = text
+            if self.findBar.isHidden { self.showFindBar() } else { self.runFind(scroll: true) }
+        }
     }
 
     @objc func zoomIn(_ sender: Any?) { setZoom(webView.pageZoom * 1.1) }

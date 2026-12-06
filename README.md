@@ -15,7 +15,8 @@ GitHub-style rendering, syntax highlighting, math, live preview. No Electron, ab
 
 - **Markdown:** opens as a rendered page. Press ⌘E for an editor beside a live preview. The window grows to fit both panes if needed. Selecting a word in either pane selects it in the other.
 - **Code:** opens in the GitHub-style view. Press ⌘E to switch to a full-width editor with syntax highlighting, line numbers and auto-indent.
-- **A normal Mac document app:** autosave, Versions, Revert, Undo, Find, tabs, Open Recent, Print / Save as PDF, and zoom (⌘+ / ⌘− / ⌘0). Files reload automatically when they change on disk and you have no unsaved edits.
+- **Find:** ⌘F searches the rendered page, highlighting every match with a "3 of 12" count. Return / ⇧Return (or ⌘G / ⇧⌘G) move between matches, and Esc closes the bar. When the editor has focus, ⌘F searches the editor instead.
+- **A normal Mac document app:** autosave, Versions, Revert, Undo, tabs, Open Recent, Print / Save as PDF, and zoom (⌘+ / ⌘− / ⌘0). Files reload automatically when they change on disk and you have no unsaved edits.
 
 ### Languages
 

@@ -90,10 +90,10 @@ enum MainMenu {
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
-            item("Find…", #selector(NSTextView.performFindPanelAction(_:)), "f", tag: Int(NSFindPanelAction.showFindPanel.rawValue)),
-            item("Find Next", #selector(NSTextView.performFindPanelAction(_:)), "g", tag: Int(NSFindPanelAction.next.rawValue)),
-            item("Find Previous", #selector(NSTextView.performFindPanelAction(_:)), "g", [.command, .shift], tag: Int(NSFindPanelAction.previous.rawValue)),
-            item("Use Selection for Find", #selector(NSTextView.performFindPanelAction(_:)), "e", [.command, .option], tag: Int(NSFindPanelAction.setFindString.rawValue)),
+            item("Find…", #selector(DocumentWindowController.findInDocument(_:)), "f", tag: Int(NSFindPanelAction.showFindPanel.rawValue)),
+            item("Find Next", #selector(DocumentWindowController.findInDocument(_:)), "g", tag: Int(NSFindPanelAction.next.rawValue)),
+            item("Find Previous", #selector(DocumentWindowController.findInDocument(_:)), "g", [.command, .shift], tag: Int(NSFindPanelAction.previous.rawValue)),
+            item("Use Selection for Find", #selector(DocumentWindowController.findInDocument(_:)), "e", [.command, .option], tag: Int(NSFindPanelAction.setFindString.rawValue)),
         ])
 
         main.addSubmenu("View", [
