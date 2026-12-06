@@ -78,11 +78,11 @@ build_app() {
 
   local exts=() apps=()
   for arch in $ARCHS; do
-    echo "Compiling the Quick Look extension for $arch…"
+    echo "Compiling the Quick Look extension for ${arch}…"
     swiftc $(swift_flags) -target "$arch-apple-macos$MIN_MACOS" -module-name MinicodeQuickLook \
       -application-extension -Xlinker -e -Xlinker _NSExtensionMain -framework QuickLookUI \
       Sources/Extension/*.swift Sources/Shared/*.swift -o "$OUT/ext-$arch"
-    echo "Compiling the app for $arch…"
+    echo "Compiling the app for ${arch}…"
     swiftc $(swift_flags) -target "$arch-apple-macos$MIN_MACOS" -module-name Minicode \
       Sources/App/*.swift Sources/Shared/*.swift -o "$OUT/app-$arch"
     exts+=("$OUT/ext-$arch"); apps+=("$OUT/app-$arch")
