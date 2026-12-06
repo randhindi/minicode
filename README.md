@@ -38,7 +38,7 @@ cd minicode
 ./build.sh install
 ```
 
-This builds a universal (Apple Silicon and Intel) app, installs it to `~/Applications`, and registers the Quick Look extension. On first launch the app offers to become the default app for Markdown files. It registers for code files too, but as an alternative rather than the default, so it never takes them over from your editor.
+This builds the app for Apple Silicon and Intel (Apple Silicon only if your Command Line Tools no longer ship Intel support), installs it to `~/Applications`, and registers the Quick Look extension. On first launch the app offers to become the default app for Markdown files. It registers for code files too, but as an alternative rather than the default, so it never takes them over from your editor.
 
 If Finder still shows an old preview, run `qlmanage -r`. To uninstall, run `./build.sh uninstall`.
 

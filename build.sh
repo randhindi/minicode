@@ -46,21 +46,51 @@ build_render_tool() {
   swiftc $(swift_flags) Sources/Shared/*.swift Tools/render/main.swift -o "$OUT/render" >&2
 }
 
+# Pick the architectures the toolchain can link for. Recent Command Line Tools
+# ship Swift's runtime support libraries for Apple Silicon only, so the Intel
+# slice is skipped there. Set ARCHS="arm64 x86_64" to choose explicitly.
+find_archs() {
+  [[ -n "${ARCHS:-}" ]] && return
+  echo "Checking which architectures this toolchain can build…" >&2
+  echo 'print("ok")' > "$OUT/probe.swift"
+  ARCHS=""
+  for arch in arm64 x86_64; do
+    if swiftc -swift-version 5 -sdk "$SDKROOT" -module-cache-path "$OUT/cache" -target "$arch-apple-macos$MIN_MACOS" \
+         "$OUT/probe.swift" -o "$OUT/probe-$arch" >/dev/null 2>&1; then
+      ARCHS+="$arch "
+    else
+      echo "  skipping $arch: this toolchain can't link for it" >&2
+    fi
+  done
+  rm -f "$OUT"/probe*
+  if [[ -z "$ARCHS" ]]; then
+    echo "This toolchain can't link a Swift program. Try reinstalling the Command Line Tools." >&2
+    exit 1
+  fi
+}
+
 build_app() {
   find_sdk
+  echo "Using SDK $SDKROOT"
+  find_archs
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$EXT/Contents/MacOS"
 
-  for arch in arm64 x86_64; do
+  local exts=() apps=()
+  for arch in $ARCHS; do
+    echo "Compiling the Quick Look extension for $arch…"
     swiftc $(swift_flags) -target "$arch-apple-macos$MIN_MACOS" -module-name MinicodeQuickLook \
       -application-extension -Xlinker -e -Xlinker _NSExtensionMain -framework QuickLookUI \
       Sources/Extension/*.swift Sources/Shared/*.swift -o "$OUT/ext-$arch"
+    echo "Compiling the app for $arch…"
     swiftc $(swift_flags) -target "$arch-apple-macos$MIN_MACOS" -module-name Minicode \
       Sources/App/*.swift Sources/Shared/*.swift -o "$OUT/app-$arch"
+    exts+=("$OUT/ext-$arch"); apps+=("$OUT/app-$arch")
   done
-  lipo -create "$OUT"/ext-arm64 "$OUT"/ext-x86_64 -output "$EXT/Contents/MacOS/MinicodeQuickLook"
-  lipo -create "$OUT"/app-arm64 "$OUT"/app-x86_64 -output "$APP/Contents/MacOS/Minicode"
+  lipo -create "${exts[@]}" -output "$EXT/Contents/MacOS/MinicodeQuickLook"
+  lipo -create "${apps[@]}" -output "$APP/Contents/MacOS/Minicode"
   rm -f "$OUT"/ext-* "$OUT"/app-*
+  echo "Packaging and signing…"
 
   cp Resources/App-Info.plist "$APP/Contents/Info.plist"
   cp Resources/Extension-Info.plist "$EXT/Contents/Info.plist"
@@ -77,7 +107,7 @@ build_app() {
   # Ad-hoc signing is enough to run locally. Sign the extension first, then the app.
   codesign --force --sign - --options runtime --entitlements Resources/Extension.entitlements "$EXT"
   codesign --force --sign - --options runtime "$APP"
-  echo "Built $APP $VERSION ($(du -sh "$APP" | cut -f1))"
+  echo "Built $APP $VERSION for ${ARCHS% } ($(du -sh "$APP" | cut -f1))"
 }
 
 install_app() {
@@ -85,6 +115,7 @@ install_app() {
   mkdir -p "$HOME/Applications"
   rm -rf "$DEST"
   cp -R "$APP" "$DEST"
+  echo "Registering the app and its Quick Look extension…"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R "$DEST"
   pluginkit -a "$DEST/Contents/PlugIns/MinicodeQuickLook.appex"
   pluginkit -e use -i "$BUNDLE_ID.QuickLook"
